@@ -315,26 +315,41 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
   let buffer = '',
     usage = 0,
     finish = false;
+  let dataLines: string[] = [];
+  function dispatch() {
+    const data = dataLines.join('\n').trim();
+    dataLines = [];
+    if (data === '[DONE]') return true;
+    if (!data) return false;
+    const evt = JSON.parse(data);
+    if (evt.error) throw Error(evt.error.message || 'The model stopped unexpectedly.');
+    if (evt.usage?.total_tokens) usage = evt.usage.total_tokens;
+    const first = evt.choices?.[0];
+    if (first?.delta?.content) onText(first.delta.content);
+    if (first?.finish_reason === 'error') throw Error('The provider interrupted the stream.');
+    if (first?.finish_reason) finish = true;
+    return false;
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read();
       buffer += (value ?? '') + (done ? '\n' : '');
       const lines = buffer.split('\n');
       buffer = lines.pop()!;
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') return usage;
-        if (!data) continue;
-        const evt = JSON.parse(data);
-        if (evt.error) throw Error(evt.error.message || 'The model stopped unexpectedly.');
-        if (evt.usage?.total_tokens) usage = evt.usage.total_tokens;
-        const first = evt.choices?.[0];
-        if (first?.delta?.content) onText(first.delta.content);
-        if (first?.finish_reason === 'error') throw Error('The provider interrupted the stream.');
-        if (first?.finish_reason) finish = true;
+      for (const raw of lines) {
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        if (!line) {
+          if (dispatch()) return usage;
+        } else if (line.startsWith('data:')) {
+          // An SSE event can contain several data fields, joined with newlines.
+          dataLines.push(line.slice(5).replace(/^ /, ''));
+        }
       }
-      if (done) break;
+      if (done) {
+        // Some compatible providers omit the final blank line.
+        if (dispatch()) return usage;
+        break;
+      }
     }
     if (!finish) throw Error('The connection closed before the response finished. Please retry.');
     return usage;
@@ -342,6 +357,7 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
     await reader.cancel().catch(() => {});
   }
 }
+
 export async function generate(
   model: Model,
   history: Msg[],

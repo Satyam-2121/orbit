@@ -75,3 +75,20 @@ test('Extractive summaries and review use the attached text', () => {
   assert.ok(demo('Summarize this text', [{ name: 'x.txt', body: source }]).includes('stored locally'));
   assert.match(demo('Review', [], { name: 'a.ts', body: 'const n=1\nconsole.log(n)' }), /Line 2/);
 });
+
+test('SSE combines multiple data fields into one JSON event, including split CRLF boundaries', async () => {
+  const data = new TextEncoder().encode(
+    'event: message\r\ndata: {"choices":[\r\n: comment\r\ndata: {"delta":{"content":"hello"}}]}\r\n\r\n' +
+      'data: {"usage":\ndata: {"total_tokens":12}}\n\n' +
+      'data: [DONE]\n',
+  );
+  const chunks: string[] = [];
+  const response = new Response(new ReadableStream({
+    start(c) {
+      for (const byte of data) c.enqueue(Uint8Array.of(byte));
+      c.close();
+    },
+  }));
+  assert.equal(await readSSE(response, (chunk) => chunks.push(chunk)), 12);
+  assert.deepEqual(chunks, ['hello']);
+});
