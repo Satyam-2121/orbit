@@ -1240,7 +1240,7 @@ function App() {
                   }}
                 >
                   <Download />
-                  Export chats and files
+                  Export chats and files (JSON)
                 </button>
                 {!localHost && (
                   <a href="/orbit-source.zip" download>
@@ -1255,6 +1255,7 @@ function App() {
               </div>
               <p>
                 Chat history and workspace files are saved in this browser. Temporary chats are excluded.
+                The JSON export is for reference; it cannot restore this browser profile.
                 Demo mode uses offline examples and simple text tools.
               </p>
             </>
@@ -1263,6 +1264,7 @@ function App() {
             <>
               <p>
                 Remove all chats, including pinned and starter chats? Your editor files will be kept.
+                There is no import or undo for cleared chat history.
               </p>
               <div className="actions">
                 <button onClick={close}>Cancel</button>
