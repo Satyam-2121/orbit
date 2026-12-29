@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -76,5 +80,96 @@ func TestLocalBoundary(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatal("missing local header or invalid host allowed")
 		}
+	}
+}
+
+func TestGatewayFlushesBeforeUpstreamCompletesAndReleasesSlotOnCancel(t *testing.T) {
+	const fragment = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n"
+	const done = "data: [DONE]\n\n"
+	upstreamCanceled := make(chan struct{})
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			io.WriteString(w, fragment)
+			w.(http.Flusher).Flush()
+			// Deliberately never finish until the downstream client disconnects.
+			<-r.Context().Done()
+			close(upstreamCanceled)
+			return
+		}
+		io.WriteString(w, fragment+done)
+	}))
+	defer upstream.Close()
+	a := app{client: upstream.Client(), slots: make(chan struct{}, 1), models: []model{{"test", "Test", "server", "configured-model", upstream.URL, ""}}}
+	firstHandlerDone := make(chan struct{})
+	var requests atomic.Int32
+	routes := a.routes()
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			defer close(firstHandlerDone)
+		}
+		routes.ServeHTTP(w, r)
+	}))
+	defer gateway.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request := func(ctx context.Context) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/api/chat",
+			strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			return nil, err
+		}
+		req.Host = address
+		req.Header.Set("X-Orbit", "local")
+		return gateway.Client().Do(req)
+	}
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	res, err := request(firstCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("first status %d", res.StatusCode)
+	}
+	reader := bufio.NewReader(res.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	blank, err := reader.ReadString('\n')
+	if err != nil || line+blank != fragment {
+		t.Fatalf("first event %q %q, %v", line, blank, err)
+	}
+	// The upstream is still waiting: this request must see the single-slot limit.
+	busy, err := request(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy.Body.Close()
+	if busy.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("busy status %d", busy.StatusCode)
+	}
+	stopFirst()
+	for _, signal := range []<-chan struct{}{upstreamCanceled, firstHandlerDone} {
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			t.Fatal("cancel did not reach upstream or release the handler")
+		}
+	}
+	next, err := request(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Body.Close()
+	body, err := io.ReadAll(next.Body)
+	if err != nil || next.StatusCode != 200 || string(body) != fragment+done {
+		t.Fatalf("subsequent response: status %d, body %q, error %v", next.StatusCode, body, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("unexpected upstream calls: %d", calls.Load())
 	}
 }
