@@ -173,3 +173,31 @@ func TestGatewayFlushesBeforeUpstreamCompletesAndReleasesSlotOnCancel(t *testing
 		t.Fatalf("unexpected upstream calls: %d", calls.Load())
 	}
 }
+
+func TestGatewayRejectsOversizedOrInvalidHistoryBeforeUpstream(t *testing.T) {
+	var forwarded int
+	upstream := transport(func(req *http.Request) (*http.Response, error) {
+		forwarded++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: [DONE]\n\n"))}, nil
+	})
+	a := app{client: &http.Client{Transport: upstream}, slots: make(chan struct{}, 1), models: []model{{"test", "Test", "server", "configured-model", "https://provider.invalid/", ""}}}
+	const valid = `{"model":"test","messages":[{"role":"user","content":"hi"}]}`
+	const maxBody = 2 << 20
+	exact := valid + strings.Repeat(" ", maxBody-len(valid))
+	if got := simulate(&a, "/api/chat", exact, "").Code; got != 200 || forwarded != 1 {
+		t.Fatalf("exact limit: status %d, forwarded %d", got, forwarded)
+	}
+	tooMany := `{"model":"test","messages":[` + strings.TrimSuffix(strings.Repeat(`{"role":"user","content":"hi"},`, 31), ",") + "]}"
+	for _, tc := range []struct{ name, body string }{
+		{"one byte over", exact + " "},
+		{"trailing value", valid + "{}"},
+		{"unknown role", strings.Replace(valid, "user", "tool", 1)},
+		{"too many messages", tooMany},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := simulate(&a, "/api/chat", tc.body, "").Code; got != http.StatusBadRequest || forwarded != 1 {
+				t.Fatalf("status %d, forwarded %d", got, forwarded)
+			}
+		})
+	}
+}
