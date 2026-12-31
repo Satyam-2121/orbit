@@ -16,6 +16,18 @@ export type Thread = {
   sample?: boolean;
   messages: Msg[];
 };
+// Keep completion state with the exported transcript, even if the partial
+// response ends inside an unclosed Markdown code fence.
+export function threadMarkdown(t: Thread): string {
+  return '# ' + t.title + '\n\n' + t.messages.map((m) => {
+    const status = m.role === 'assistant'
+      ? m.stopped ? '**Response stopped**\n\n' : m.error ? '**Response incomplete**\n\n' : ''
+      : '';
+    return '## ' + (m.role === 'user' ? 'You' : m.model ?? 'Assistant') +
+      '\n\n' + status + m.content +
+      (m.files ?? []).map((f) => '\n\n' + f.name + '\n\n' + f.body).join('');
+  }).join('\n\n');
+}
 export type Model = { id: string; name: string; via: 'demo' | 'browser' | 'router' | 'server' };
 export type Files = Record<string, string>;
 export const local: Model = { id: 'demo', name: 'Orbit Demo', via: 'demo' };

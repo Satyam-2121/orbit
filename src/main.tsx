@@ -59,6 +59,7 @@ import {
   samples,
   starterFiles,
   generate,
+  threadMarkdown,
 } from './core';
 import './style.css';
 
@@ -494,19 +495,7 @@ function App() {
   function exportThread(t: Thread) {
     saveFile(
       t.title.replace(/[^\w -]/g, '').slice(0, 60) + '.md',
-      '# ' +
-        t.title +
-        '\n\n' +
-        t.messages
-          .map(
-            (m) =>
-              '## ' +
-              (m.role === 'user' ? 'You' : m.model) +
-              '\n\n' +
-              m.content +
-              (m.files ?? []).map((f) => '\n\n' + f.name + '\n\n' + f.body).join(''),
-          )
-          .join('\n\n'),
+      threadMarkdown(t),
     );
     close();
   }

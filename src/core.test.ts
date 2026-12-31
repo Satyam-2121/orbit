@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { demo, generate, local, readSSE, payload, sampleFile, validName } from './core';
+import { demo, generate, local, readSSE, payload, sampleFile, validName, threadMarkdown } from './core';
 
 test('A split UTF-8 stream preserves tokens, skips comments and reports usage', async () => {
   const encoder = new TextEncoder();
@@ -91,4 +91,17 @@ test('SSE combines multiple data fields into one JSON event, including split CRL
   }));
   assert.equal(await readSSE(response, (chunk) => chunks.push(chunk)), 12);
   assert.deepEqual(chunks, ['hello']);
+});
+
+test('Markdown exports distinguish completed, stopped and incomplete replies without leaking provider errors', () => {
+  const content = 'The result is\n```js\npartial';
+  const base = { id: 'fixture', title: 'Export', updated: 0 };
+  const message = { role: 'assistant' as const, model: 'Demo', content };
+  const format = (m: typeof message & { stopped?: boolean; error?: string }) =>
+    threadMarkdown({ ...base, messages: [{ role: 'user', content: 'Question',
+      files: [{ name: 'example.txt', body: 'Attachment text' }] }, m] });
+  const prefix = '# Export\n\n## You\n\nQuestion\n\nexample.txt\n\nAttachment text\n\n## Demo\n\n';
+  assert.equal(format(message), prefix + content);
+  assert.equal(format({ ...message, stopped: true }), prefix + '**Response stopped**\n\n' + content);
+  assert.equal(format({ ...message, error: 'private provider error' }), prefix + '**Response incomplete**\n\n' + content);
 });
