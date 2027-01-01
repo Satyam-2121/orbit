@@ -105,3 +105,19 @@ test('Markdown exports distinguish completed, stopped and incomplete replies wit
   assert.equal(format({ ...message, stopped: true }), prefix + '**Response stopped**\n\n' + content);
   assert.equal(format({ ...message, error: 'private provider error' }), prefix + '**Response incomplete**\n\n' + content);
 });
+
+test('SSE accepts bare CR and mixed line endings across every byte boundary', async () => {
+  const raw = 'data: {"choices":[\rdata\rdata: {"delta":{"content":"hello"}}]}\r\r' +
+    'data: {"usage":{"total_tokens":5}}\r\n\r\n' +
+    'data: [DONE]\r\r';
+  const bytes = new TextEncoder().encode(raw);
+  const response = new Response(new ReadableStream({
+    start(c) {
+      for (const b of bytes) c.enqueue(Uint8Array.of(b));
+      c.close();
+    },
+  }));
+  const parts: string[] = [];
+  assert.equal(await readSSE(response, (chunk) => parts.push(chunk)), 5);
+  assert.deepEqual(parts, ['hello']);
+});

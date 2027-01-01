@@ -327,6 +327,7 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
   let buffer = '',
     usage = 0,
     finish = false;
+  let skipLeadingLF = false;
   let dataLines: string[] = [];
   function dispatch() {
     const data = dataLines.join('\n').trim();
@@ -345,13 +346,23 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      buffer += (value ?? '') + (done ? '\n' : '');
+      // SSE permits LF, CRLF, and bare CR. Handle a CRLF split across
+      // network chunks without accidentally dispatching a second blank line.
+      let chunk = value ?? '';
+      if (chunk) {
+        if (skipLeadingLF && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        skipLeadingLF = chunk.endsWith('\r');
+        buffer += chunk.replace(/\r\n?/g, '\n');
+      }
+      if (done) buffer += '\n';
       const lines = buffer.split('\n');
       buffer = lines.pop()!;
       for (const raw of lines) {
-        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        const line = raw;
         if (!line) {
           if (dispatch()) return usage;
+        } else if (line === 'data') {
+          dataLines.push('');
         } else if (line.startsWith('data:')) {
           // An SSE event can contain several data fields, joined with newlines.
           dataLines.push(line.slice(5).replace(/^ /, ''));
