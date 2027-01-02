@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { demo, generate, local, readSSE, payload, sampleFile, validName, threadMarkdown } from './core';
+import { demo, generate, local, readSSE, payload, sampleFile, validName, threadMarkdown, OutputLimitError } from './core';
 
 test('A split UTF-8 stream preserves tokens, skips comments and reports usage', async () => {
   const encoder = new TextEncoder();
@@ -120,4 +120,27 @@ test('SSE accepts bare CR and mixed line endings across every byte boundary', as
   const parts: string[] = [];
   assert.equal(await readSSE(response, (chunk) => parts.push(chunk)), 5);
   assert.deepEqual(parts, ['hello']);
+});
+
+test('token-limited streams retain partial text and final usage but do not resolve as success', async () => {
+  const text = 'An unfinished reply\n```js\nconst x=1;\n```';
+  for (const reason of ['length', 'stop']) {
+    const stream = [
+      { choices: [{ delta: { content: text } }] },
+      { choices: [{ finish_reason: reason }] },
+      { choices: [{ finish_reason: reason }], usage: { total_tokens: 12 } },
+    ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n';
+    const parts: string[] = [];
+    const result = readSSE(new Response(stream), part => parts.push(part));
+    if (reason === 'length') {
+      await assert.rejects(result, error => error instanceof OutputLimitError && error.usage === 12);
+    } else {
+      assert.equal(await result, 12);
+    }
+    assert.deepEqual(parts, [text]);
+  }
+  await assert.rejects(
+    readSSE(new Response('data: {"choices":[{"finish_reason":"length"}]}\n\n'), () => {}),
+    error => error instanceof OutputLimitError && error.usage === 0,
+  );
 });

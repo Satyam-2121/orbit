@@ -60,6 +60,7 @@ import {
   starterFiles,
   generate,
   threadMarkdown,
+  OutputLimitError,
 } from './core';
 import './style.css';
 
@@ -443,7 +444,10 @@ function App() {
       }
     } catch (e) {
       if (ctr.signal.aborted) stopped = true;
-      else err = friendly(e).slice(0, 300);
+      else {
+        if (e instanceof OutputLimitError) usage = e.usage;
+        err = friendly(e).slice(0, 300);
+      }
     }
     update(
       {

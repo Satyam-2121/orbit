@@ -315,6 +315,13 @@ export function payload(messages: Msg[], file?: Attachment) {
     history.at(-1)!.content += '\n\nActive file ' + JSON.stringify(file.name) + ':\n' + file.body;
   return [{ role: 'system', content: system }, ...history];
 }
+export class OutputLimitError extends Error {
+  constructor(readonly usage: number) {
+    super('Response incomplete: the model reached its output token limit.');
+    this.name = 'OutputLimitError';
+  }
+}
+
 export async function readSSE(res: Response, onText: (s: string) => void) {
   if (!res.ok || !res.body) {
     const info = await res.json().catch(() => null);
@@ -327,6 +334,11 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
   let buffer = '',
     usage = 0,
     finish = false;
+  let outputLimited = false;
+  function complete() {
+    if (outputLimited) throw new OutputLimitError(usage);
+    return usage;
+  }
   let skipLeadingLF = false;
   let dataLines: string[] = [];
   function dispatch() {
@@ -340,6 +352,7 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
     const first = evt.choices?.[0];
     if (first?.delta?.content) onText(first.delta.content);
     if (first?.finish_reason === 'error') throw Error('The provider interrupted the stream.');
+    if (first?.finish_reason === 'length') outputLimited = true;
     if (first?.finish_reason) finish = true;
     return false;
   }
@@ -360,7 +373,7 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
       for (const raw of lines) {
         const line = raw;
         if (!line) {
-          if (dispatch()) return usage;
+          if (dispatch()) return complete();
         } else if (line === 'data') {
           dataLines.push('');
         } else if (line.startsWith('data:')) {
@@ -370,12 +383,12 @@ export async function readSSE(res: Response, onText: (s: string) => void) {
       }
       if (done) {
         // Some compatible providers omit the final blank line.
-        if (dispatch()) return usage;
+        if (dispatch()) return complete();
         break;
       }
     }
     if (!finish) throw Error('The connection closed before the response finished. Please retry.');
-    return usage;
+    return complete();
   } finally {
     await reader.cancel().catch(() => {});
   }
